@@ -16,6 +16,21 @@ Le fichier `log.bin` récupéré via l'app EUCRAW (Wheel Settings › Log DL ›
 python3 report_ods.py diag.bin [rapport.ods]
 ```
 
+## Deux versions du format InMotion (v2 et v4)
+
+Les enregistrements font 64 octets dans les deux versions ; le u32 d'en-tête vaut **2** (V9 et firmwares antérieurs) ou **4** (génération récente — roue ~187 V). L'en-tête est identique : version, compteur (4-7), horloge RTC packée (8-11), uptime ms (12-15), type (16), paramètres (17-23). La télémétrie (24-63) change :
+
+| Champ | v2 (offset) | v4 (offset) |
+|---|---|---|
+| Tension pack 1 | 0x18 | 0x3A (u16 cV ; 0x26/0x2A portent alors les T° moteur) |
+| Tension pack 2 | 0x3E | 0x3C |
+| T° moteur 1/2 | 0x3A/0x3C | 0x26/0x2A (sur les types qui y écrivent des températures) |
+| Vitesse / courant / angles | 0x1A-0x2C | **non élucidés** (0x18 ≈ commande/duty, 0x1C/0x1E actifs sur les captures) |
+| Tiltback / limite / T° MOSFET / carte / batterie / SOC | 0x2E/0x30/0x32/0x34/0x36/0x38 | idem v2 ✓ |
+| Échantillons périodiques | types 82, 101 | types **82, 85, 89, 91** (89 = roulage 10 Hz, cadence vérifiée à 100 ms) |
+
+Décodage v4 validé sur `P6-diagnostic.bin` (8192 entrées, 9,5 mois, 639 allumages, 26 sorties, tensions 164-187 V, tiltback 55 / limite 60 km/h). Les sorties v4 n'ont pas de vitesse décodée : durée, SOC et tensions seulement.
+
 ## Format binaire (64 octets/enregistrement)
 
 Tous les entiers sont en little-endian. Un enregistrement commence par `02 00 00 00` (u32 version) ; les slots effacés sont à `0xFF` complets.

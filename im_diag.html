@@ -110,6 +110,9 @@ grid-template-columns:1fr;gap:1px;padding:6px 10px;display:grid}
 <script>
 "use strict";
 const REC=64, PERIODIC=82, PERIODIC2=101;
+// types échantillons périodiques par version du format
+const PERS={2:[82,101],4:[82,85,89,91]};
+const type2per=(ver,t)=>PERS[ver].includes(t);
 const EVENTS={1:"Démarrage (1)",2:"Prêt",3:"Démarrage (2)",4:"Démarrage (3)",5:"Démarrage (4)",6:"Bouton/mode",7:"Début roulage",8:"Événement 8",11:"Événement 11",12:"Événement 12",13:"Événement 13",17:"Événement 17",18:"Événement 18",20:"Événement 20",21:"Événement 21",23:"Événement 23",35:"Événement 35",36:"Événement 36",42:"Événement 42",68:"Événement 68",76:"Événement 76",81:"Début de capture",82:"Échantillon 10 Hz",83:"Fin de capture",101:"Échantillon à l'arrêt"};
 
 /* ---------- décodage ---------- */
@@ -124,7 +127,7 @@ function clock(d,o){const v=d.getUint32(o,true);
   return `${Y}-${p(M)}-${p(D)} ${p(h)}:${p(mi)}:${p(s)}`}
 function toBinary(buf){
   const u8=new Uint8Array(buf);
-  if(u8.length>3&&u8[0]===2&&u8[1]===0&&u8[2]===0&&u8[3]===0)return buf;
+  if(u8.length>3&&(u8[0]===2||u8[0]===4)&&u8[1]===0&&u8[2]===0&&u8[3]===0)return buf;
   let printable=0;const n=Math.min(512,u8.length);
   for(let i=0;i<n;i++){const b=u8[i];if((b>=32&&b<127)||b===10||b===13||b===9)printable++}
   if(printable===n){
@@ -141,19 +144,35 @@ function toBinary(buf){
 function parse(buf){
   const d=new DataView(buf),n=Math.floor(buf.byteLength/REC),out=[];
   for(let i=0;i<n;i++){
-    const b=i*REC;
-    if(d.getUint32(b,true)!==2)continue;
+    const b=i*REC,ver=d.getUint32(b,true);
+    if(ver!==2&&ver!==4)continue;
     let erased=true;
     for(let k=0;k<REC;k++)if(d.getUint8(b+k)!==0xFF){erased=false;break}
     if(erased)continue;
     const sc=(v,x)=>v===null?null:v/x;
-    out.push({pos:out.length,time:clock(d,b+8),up:d.getUint32(b+12,true),type:d.getUint8(b+16),
-      v1:sc(u16(d,b+24),100),cur:sc(s16(d,b+26),100),spd:sc(s16(d,b+28),100),
-      phase:sc(s16(d,b+30),1),
-      pitch:sc(s16(d,b+38),100),ptarget:sc(s16(d,b+40),100),roll:sc(s16(d,b+42),100),
-      tiltback:sc(u16(d,b+46),100),limit:sc(u16(d,b+48),100),
-      tMos:temp(d,b+50),tBoard:temp(d,b+52),tBatt:tempHalf(d,b+54),
-      soc:u16(d,b+56),tMot:temp(d,b+58),tMot2:temp(d,b+60),v2:sc(u16(d,b+62),100)});
+    if(ver===2){
+      out.push({pos:out.length,ver:2,time:clock(d,b+8),up:d.getUint32(b+12,true),type:d.getUint8(b+16),
+        v1:sc(u16(d,b+24),100),cur:sc(s16(d,b+26),100),spd:sc(s16(d,b+28),100),
+        phase:sc(s16(d,b+30),1),
+        pitch:sc(s16(d,b+38),100),ptarget:sc(s16(d,b+40),100),roll:sc(s16(d,b+42),100),
+        tiltback:sc(u16(d,b+46),100),limit:sc(u16(d,b+48),100),
+        tMos:temp(d,b+50),tBoard:temp(d,b+52),tBatt:tempHalf(d,b+54),
+        soc:u16(d,b+56),tMot:temp(d,b+58),tMot2:temp(d,b+60),v2:sc(u16(d,b+62),100),
+        _per:type2per(2,d.getUint8(b+16))});
+    }else{
+      // v4 : tensions pack et températures moteur décodées par plage ; vitesse/courant non élucidés
+      const vc=v=>v>=16000&&v<=20000?v/100:null;           // tension pack (cV)
+      const mt=v=>v>=40000&&v<=60000?(v-50000)/100:null;   // température (base 50000)
+      out.push({pos:out.length,ver:4,time:clock(d,b+8),up:d.getUint32(b+12,true),type:d.getUint8(b+16),
+        v1:vc(u16(d,b+58)),v2:vc(u16(d,b+60)),
+        cur:null,spd:null,phase:null,pitch:null,ptarget:null,roll:null,
+        duty:u16(d,b+24),a1:s16(d,b+26),c1:s16(d,b+28),c2:s16(d,b+30),
+        tMot:mt(u16(d,b+38)),tMot2:mt(u16(d,b+42)),
+        tiltback:sc(u16(d,b+46),100),limit:sc(u16(d,b+48),100),
+        tMos:temp(d,b+50),tBoard:temp(d,b+52),tBatt:tempHalf(d,b+54),
+        soc:u16(d,b+56),
+        _per:type2per(4,d.getUint8(b+16))});
+    }
   }
   return out;
 }
@@ -175,7 +194,7 @@ function analyse(entries){
     }
     cc=null};
   for(const e of entries){
-    const periodic=e.type===PERIODIC||e.type===PERIODIC2;
+    const periodic=e._per;
     if(periodic){
       if(cc&&last&&e.up>last.up+1500)finish();
       if(!cc)cc={before:[],after:[],others:[],breakUp:null,trigger:null};
@@ -191,8 +210,12 @@ function analyse(entries){
   finish();
   const rides=[];
   for(const s of sessions){
-    const sp=s.filter(e=>e.type===PERIODIC&&e.spd!==null&&e.v1!==null&&e.v1>40&&e.v1<100);
-    if(!sp.length||Math.max(...sp.map(e=>Math.abs(e.spd)))<5)continue;
+    const v4=entries.length&&entries[0].ver===4;
+    const sp=s.filter(e=>e._per&&e.v1!==null&&(v4?(e.v1>30&&e.v1<250):(e.v1>40&&e.v1<100)));
+    if(!sp.length)continue;
+    const hasSpd=sp.some(e=>e.spd!==null);
+    if(hasSpd&&Math.max(...sp.map(e=>Math.abs(e.spd)))<5)continue;
+    if(!hasSpd&&sp.length<10)continue;
     const socs=sp.map(e=>e.soc).filter(v=>v!==null&&v<=100);
     const tm=sp.map(e=>e.tMos).filter(v=>v!==null);
     rides.push({session:s,samples:sp,start:s[0].time,dur:s[s.length-1].up/1000,
